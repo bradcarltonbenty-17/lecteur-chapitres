@@ -111,9 +111,9 @@ class MainActivity : Activity() {
         web.loadUrl("file:///android_asset/index.html")
     }
 
-    private fun notifyReady() = web.post { web.evaluateJavascript("window.__ttsReady&&window.__ttsReady()", null) }
+    private fun notifyReady() { web.post { web.evaluateJavascript("window.__ttsReady&&window.__ttsReady()", null) } }
 
-    private fun js(code: String) = web.post { web.evaluateJavascript(code, null) }
+    private fun js(code: String) { web.post { web.evaluateJavascript(code, null) } }
 
     private fun callId(fn: String, id: String?) {
         val p = id?.split(":") ?: return
@@ -228,7 +228,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun ocr(id: Int, b64: String) {
-            fun done(s: String) = js("window.__ocrDone&&window.__ocrDone($id,${JSONObject.quote(s)})")
+            fun done(s: String): Unit = js("window.__ocrDone&&window.__ocrDone($id,${JSONObject.quote(s)})")
             try {
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return done("")
