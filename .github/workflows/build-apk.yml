@@ -23,13 +23,31 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Intégrer pdf.js hors ligne
+      - name: Intégrer pdf.js et JSZip hors ligne
         run: |
           cd app/src/main/assets
           curl -fsSL -o pdf.min.js https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js
           curl -fsSL -o pdf.worker.min.js https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js
+          curl -fsSL -o jszip.min.js https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js
           sed -i 's#<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>#<script src="pdf.min.js"></script><script src="pdf.worker.min.js"></script>#' index.html
+          sed -i 's#https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js#jszip.min.js#' index.html
           grep -q 'src="pdf.worker.min.js"' index.html
+          grep -q 'src="jszip.min.js"' index.html
+
+      - name: Intégrer la voix neuronale (sherpa-onnx + Supertonic 3)
+        run: |
+          set -e
+          V=2.0.3
+          curl -fsSL -o so.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v$V/sherpa-onnx-v$V-android.tar.bz2
+          mkdir -p so && tar xjf so.tar.bz2 -C so
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          find so -path '*arm64-v8a*' -name '*.so' -exec cp {} app/src/main/jniLibs/arm64-v8a/ \;
+          ls -la app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/src/main/java/com/k2fsa/sherpa/onnx
+          curl -fsSL -o app/src/main/java/com/k2fsa/sherpa/onnx/Tts.kt https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v$V/sherpa-onnx/kotlin-api/Tts.kt
+          curl -fsSL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2 | tar xj -C app/src/main/assets
+          ls -la app/src/main/assets/sherpa-onnx-supertonic-3-tts-int8-2026-05-11
+          rm -rf so so.tar.bz2
 
       - name: Construire
         run: gradle :app:assembleRelease --no-daemon

@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
 /* VOICE: calme, chaleureux, un objet de lecture qu'on garde près de soi
    IDEA: un lecteur de livre audio relié toile — la table des matières devient une playlist
@@ -67,9 +68,9 @@ main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;p
 <body>
 <header class="top">
   <h1>Écoutez votre livre, chapitre par chapitre</h1>
-  <p>Joignez un PDF : la table des matières du livre devient une liste de lecture. Choisissez un, deux ou dix chapitres, lancez la lecture ou programmez-la à l'heure voulue.</p>
+  <p>Joignez un PDF, un EPUB ou des photos de pages : la table des matières du livre devient une liste de lecture. Choisissez un, deux ou dix chapitres, lancez la lecture ou programmez-la à l'heure voulue.</p>
   <div class="drop">
-    <label class="file">Joindre un livre PDF<input type="file" id="pdf" accept="application/pdf"></label>
+    <label class="file">Joindre un livre (PDF, EPUB ou photos)<input type="file" id="pdf" multiple accept="application/pdf,application/epub+zip,.epub,image/*"></label>
     <span id="book">Aucun livre chargé</span>
   </div>
 </header>
@@ -129,9 +130,9 @@ if(window.pdfjsLib&&!window.pdfjsWorker){pdfjsLib.GlobalWorkerOptions.workerSrc=
 function loadVoices(){
   if(N){
     try{voices=JSON.parse(N.voices())}catch(e){voices=[]}
-    const score=v=>(/^fr/i.test(v.lang)?100:0)+(v.q>=400?30:0)+(v.net?0:5);
+    const score=v=>(v.neural?300:0)+(/^fr/i.test(v.lang)?100:0)+(v.q>=400?30:0)+(v.net?0:5);
     voices.sort((a,b)=>score(b)-score(a));
-    voices.forEach(v=>v.label=`${v.lang}${v.q>=400?' · haute qualité':''}${v.net?' · en ligne':''} · ${v.name}`);
+    voices.forEach(v=>v.label=v.neural?`★ Voix naturelle ${+v.name.split(':')[1]+1} (neuronale, hors ligne)`:`Système · ${v.lang}${v.q>=400?' · haute qualité':''}${v.net?' · en ligne':''} · ${v.name}`);
   }else{
     if(!synth)return;
     voices=synth.getVoices().map(v=>({name:v.name,lang:v.lang,v,label:`${v.name} (${v.lang})`}));
@@ -151,25 +152,129 @@ const showRate=()=>$('rateV').textContent=(+$('rate').value).toFixed(1)+'×';sho
 $('rate').oninput=()=>{showRate();store.set('lc-rate',$('rate').value)};
 $('rate').onchange=()=>{if(playing&&!paused){cancel();speak()}};
 
-/* ---------- PDF ---------- */
+/* ---------- ouverture : PDF, EPUB ou images ---------- */
+let doc=null; /* {n, unit, kind, text(p)} */
+const canOcr=!!(N&&N.ocr);
+const ocrWait={};let ocrId=0;
+window.__ocrDone=(id,t)=>{const r=ocrWait[id];if(r){delete ocrWait[id];r(t||'')}};
+const ocr=dataUrl=>new Promise(res=>{const id=++ocrId;ocrWait[id]=res;N.ocr(id,dataUrl.split(',')[1])});
+const status=t=>$('book').textContent=t;
+
 $('pdf').onchange=async e=>{
-  const f=e.target.files[0];if(!f)return;
-  if(!window.pdfjsLib){$('book').textContent='Le lecteur PDF n’a pas pu se charger.';return}
-  stopAll();bookName=f.name.replace(/\.pdf$/i,'');
-  $('book').textContent='Lecture du livre…';
+  const files=[...e.target.files];if(!files.length)return;
+  stopAll();const f=files[0];
+  const h=new Uint8Array(await f.slice(0,4).arrayBuffer());
+  const isPdf=h[0]===0x25&&h[1]===0x50&&h[2]===0x44,isZip=h[0]===0x50&&h[1]===0x4b;
+  const isImg=files.every(x=>/^image\//.test(x.type)||/\.(jpe?g|png|webp|bmp|gif|heic)$/i.test(x.name));
+  bookName=f.name.replace(/\.[^.]+$/,'')+(files.length>1?` (+${files.length-1})`:'');
+  status('Ouverture…');
   try{
-    pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
-    pageText=new Array(pdf.numPages);
-    chapters=await fromOutline();
-    let src='la table des matières du livre';
-    if(chapters.length<2){$('book').textContent='Recherche des chapitres dans le texte…';await allPages();chapters=fromHeadings();src='les titres trouvés dans le texte'}
-    if(chapters.length<2){chapters=[];for(let p=1;p<=pdf.numPages;p+=10)chapters.push({title:`Pages ${p}–${Math.min(p+9,pdf.numPages)}`,page:p,level:0});src='des tranches de 10 pages (aucun chapitre détecté)'}
-    chapters.forEach((c,i)=>{const nx=chapters.slice(i+1).find(d=>d.level<=c.level);c.end=nx?Math.max(c.page,nx.page-1):pdf.numPages});
-    $('book').textContent=`${bookName} — ${pdf.numPages} pages`;
+    let src;
+    if(isPdf)src=await openPdf(f);
+    else if(isZip)src=await openEpub(f);
+    else if(isImg)src=await openImages(files);
+    else{status('Format non reconnu : choisissez un PDF, un EPUB ou des images.');return}
+    if(chapters.length<2){chapters=[];for(let p=1;p<=doc.n;p+=10)chapters.push({title:doc.n<=10?`${doc.kind} 1–${doc.n}`:`${doc.kind} ${p}–${Math.min(p+9,doc.n)}`,page:p,level:0});src=doc.n<=10?'le document entier':`des tranches de 10 ${doc.kind.toLowerCase()} (aucun chapitre détecté)`}
+    chapters.forEach((c,i)=>{const nx=chapters.slice(i+1).find(d=>d.level<=c.level);c.end=nx?Math.max(c.page,nx.page-1):doc.n});
+    status(`${bookName} — ${doc.n} ${doc.kind.toLowerCase()}`);
     $('chHint').textContent=`${chapters.length} chapitres, d’après ${src}.`;
     renderChapters();['all','none','schedBtn','readSel'].forEach(id=>$(id).disabled=false);
-  }catch(err){$('book').textContent='Impossible d’ouvrir ce PDF.';console.log(err)}
+  }catch(err){status('Impossible d’ouvrir ce fichier.');console.log(err)}
 };
+
+async function openPdf(f){
+  if(!window.pdfjsLib)throw new Error('pdf.js absent');
+  pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
+  pageText=new Array(pdf.numPages);
+  doc={n:pdf.numPages,unit:'p.',kind:'Pages',text:pdfPage};
+  chapters=await fromOutline();
+  if(chapters.length>=2)return'la table des matières du livre';
+  /* PDF scanné ? on ne lance pas l'OCR de tout le livre pour chercher les titres */
+  let empty=0;const k=Math.min(4,pdf.numPages);
+  for(let p=1;p<=k;p++)if((await pdfRaw(p)).replace(/\s/g,'').length<15)empty++;
+  if(empty===k)return'';
+  status('Recherche des chapitres dans le texte…');await allPages();chapters=fromHeadings();
+  return'les titres trouvés dans le texte';
+}
+async function pdfRaw(p){
+  const pg=await pdf.getPage(p),tc=await pg.getTextContent();
+  let s='',lastY=null;
+  for(const it of tc.items){const y=it.transform[5];if(lastY!==null&&Math.abs(y-lastY)>2)s+='\n';s+=it.str;lastY=y}
+  return s;
+}
+async function pdfPage(p){
+  let s=await pdfRaw(p);
+  if(s.replace(/\s/g,'').length<15&&canOcr){ /* page scannée : on la photographie puis OCR */
+    const pg=await pdf.getPage(p),vp=pg.getViewport({scale:2}),c=document.createElement('canvas');
+    c.width=vp.width;c.height=vp.height;
+    await pg.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+    s=await ocr(c.toDataURL('image/jpeg',0.85));
+  }
+  return s;
+}
+
+async function openImages(files){
+  files.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  doc={n:files.length,unit:'img',kind:'Images',text:async p=>{
+    if(!canOcr)return'';
+    const bmp=await createImageBitmap(files[p-1]),sc=Math.min(1,2400/Math.max(bmp.width,bmp.height));
+    const c=document.createElement('canvas');c.width=Math.round(bmp.width*sc);c.height=Math.round(bmp.height*sc);
+    c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    return ocr(c.toDataURL('image/jpeg',0.88));
+  }};
+  pageText=new Array(files.length);chapters=[];
+  if(!canOcr){status('La lecture des images (OCR) fonctionne dans l’application Android.');return''}
+  await allPages();chapters=fromHeadings();
+  return'les titres reconnus sur les images';
+}
+
+async function openEpub(f){
+  if(!window.JSZip)throw new Error('jszip absent');
+  const z=await JSZip.loadAsync(f);
+  const norm=p=>{const out=[];for(const s of decodeURIComponent(p.split('#')[0]).split('/')){if(s==='..')out.pop();else if(s&&s!=='.')out.push(s)}return out.join('/')};
+  const dir=p=>p.includes('/')?p.replace(/[^/]*$/,''):'';
+  const rd=async p=>{const e=z.file(p)||z.file(norm(p));return e?e.async('string'):''};
+  const xml=s=>new DOMParser().parseFromString(s,'application/xml');
+  const html=s=>{let d=new DOMParser().parseFromString(s,'application/xhtml+xml');if(d.getElementsByTagName('parsererror').length)d=new DOMParser().parseFromString(s,'text/html');return d};
+  const opfPath=xml(await rd('META-INF/container.xml')).getElementsByTagNameNS('*','rootfile')[0].getAttribute('full-path');
+  const base=dir(opfPath),opf=xml(await rd(opfPath)),man={};
+  for(const it of opf.getElementsByTagNameNS('*','item'))man[it.getAttribute('id')]={href:norm(base+it.getAttribute('href')),props:it.getAttribute('properties')||'',type:it.getAttribute('media-type')||''};
+  const spine=[...opf.getElementsByTagNameNS('*','itemref')].map(r=>man[r.getAttribute('idref')]).filter(Boolean).map(m=>m.href);
+  const t=opf.getElementsByTagNameNS('*','title')[0];if(t&&t.textContent.trim())bookName=t.textContent.trim();
+  pageText=new Array(spine.length);
+  doc={n:spine.length,unit:'§',kind:'Sections',text:async p=>{
+    const d=html(await rd(spine[p-1])),b=d.getElementsByTagName('body')[0]||d.documentElement;
+    for(const x of [...b.querySelectorAll('script,style')])x.remove();
+    for(const x of [...b.querySelectorAll('p,div,h1,h2,h3,h4,h5,h6,li,br,blockquote,tr,section,dd,dt')])x.parentNode.insertBefore(d.createTextNode('\n\n'),x.nextSibling);
+    return b.textContent;
+  }};
+  /* table des matières : EPUB 3 (nav) puis EPUB 2 (toc.ncx) */
+  const toc=[],items=Object.values(man);
+  const nav=items.find(m=>/\bnav\b/.test(m.props));
+  if(nav){
+    const d=html(await rd(nav.href)),navs=[...d.getElementsByTagName('nav')];
+    const n=navs.find(x=>/toc/.test(x.getAttribute('epub:type')||x.getAttributeNS('http://www.idpf.org/2007/ops','type')||''))||navs[0];
+    const walk=(ol,lv)=>{if(!ol)return;for(const li of ol.children){const a=li.querySelector('a');if(a&&a.getAttribute('href'))toc.push({title:a.textContent.trim(),href:norm(dir(nav.href)+a.getAttribute('href')),level:lv});walk([...li.children].find(c=>/^(ol|ul)$/i.test(c.localName)),lv+1)}};
+    if(n)walk([...n.children].find(c=>/^(ol|ul)$/i.test(c.localName))||n.querySelector('ol,ul'),0);
+  }
+  if(toc.length<2){
+    const ncx=items.find(m=>/ncx/.test(m.type));
+    if(ncx){
+      toc.length=0;const d=xml(await rd(ncx.href));
+      const walk=(el,lv)=>{for(const np of el.children){if(np.localName!=='navPoint')continue;
+        const lab=np.getElementsByTagNameNS('*','text')[0],ct=np.getElementsByTagNameNS('*','content')[0];
+        if(lab&&ct)toc.push({title:lab.textContent.trim(),href:norm(dir(ncx.href)+ct.getAttribute('src')),level:lv});walk(np,lv+1)}};
+      const nm=d.getElementsByTagNameNS('*','navMap')[0];if(nm)walk(nm,0);
+    }
+  }
+  const seen=new Set();chapters=[];
+  for(const e of toc){const p=spine.indexOf(e.href)+1;if(p<1||seen.has(p)||!e.title)continue;seen.add(p);chapters.push({title:e.title,page:p,level:Math.min(e.level,2)})}
+  chapters.sort((a,b)=>a.page-b.page);
+  if(chapters.length>=2)return'la table des matières du livre';
+  chapters=[];
+  for(let p=1;p<=spine.length;p++){const s=(await getPage(p)).trim();if(s.length<40)continue;chapters.push({title:s.split(/\n/)[0].slice(0,70)||`Section ${p}`,page:p,level:0})}
+  return'les sections du livre';
+}
 async function fromOutline(){
   const out=await pdf.getOutline();if(!out)return[];
   const list=[];
@@ -182,12 +287,10 @@ async function fromOutline(){
 }
 async function getPage(p){
   if(pageText[p-1]!=null)return pageText[p-1];
-  const pg=await pdf.getPage(p),tc=await pg.getTextContent();
-  let s='',lastY=null;
-  for(const it of tc.items){const y=it.transform[5];if(lastY!==null&&Math.abs(y-lastY)>2)s+='\n';s+=it.str;lastY=y}
+  let s='';try{s=await doc.text(p)}catch(e){console.log(e)}
   return pageText[p-1]=s;
 }
-async function allPages(){for(let p=1;p<=pdf.numPages;p++){await getPage(p);if(p%20===0)$('book').textContent=`Analyse… page ${p}/${pdf.numPages}`}}
+async function allPages(){for(let p=1;p<=doc.n;p++){await getPage(p);if(p%5===0||doc.unit==='img')status(`Analyse… ${p}/${doc.n}`)}}
 function fromHeadings(){
   const re=/^\s*((chapitre|chapter|partie|part|livre)\s+([0-9]+|[IVXLC]+|premier|un|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\b.{0,70})$/im;
   const list=[];pageText.forEach((t,i)=>{const m=(t||'').match(re);if(m)list.push({title:m[1].trim(),page:i+1,level:0})});
@@ -197,7 +300,7 @@ function fromHeadings(){
 /* ---------- liste des chapitres ---------- */
 function renderChapters(){
   const sel=new Set(store.get('lc-sel-'+bookName)||[]);
-  $('chs').innerHTML=chapters.map((c,i)=>`<li class="lv${c.level}" data-i="${i}"><input type="checkbox" id="c${i}" ${sel.has(i)?'checked':''} aria-label="Sélectionner ${esc(c.title)}"><label class="t" for="c${i}">${esc(c.title)}</label><span class="p">p. ${c.page}</span><button class="go" data-go="${i}" aria-label="Lire ${esc(c.title)}">▶</button></li>`).join('');
+  $('chs').innerHTML=chapters.map((c,i)=>`<li class="lv${c.level}" data-i="${i}"><input type="checkbox" id="c${i}" ${sel.has(i)?'checked':''} aria-label="Sélectionner ${esc(c.title)}"><label class="t" for="c${i}">${esc(c.title)}</label><span class="p">${doc.unit} ${c.page}</span><button class="go" data-go="${i}" aria-label="Lire ${esc(c.title)}">▶</button></li>`).join('');
   updQueue();
 }
 $('chs').onchange=()=>{store.set('lc-sel-'+bookName,selected());updQueue()};
@@ -223,12 +326,16 @@ $('schedBtn').onclick=()=>{
 };
 
 /* ---------- lecture ---------- */
-function split(text){
-  text=text.replace(/-\n(\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').replace(/\s{2,}/g,' ').trim();
-  const parts=text.match(/[^.!?…»]+(?:[.!?…]+[»”"]?|»|$)\s*/g)||[];
-  const out=[];for(let p of parts){p=p.trim();if(!p)continue;
-    while(p.length>220){let k=p.lastIndexOf(',',220);if(k<80)k=p.lastIndexOf(' ',220);if(k<1)k=220;out.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim()}
-    if(/\p{L}|\d/u.test(p))out.push(p)}
+function split(all){
+  const out=[];
+  for(let text of all.split(/\n\s*\n/)){ /* paragraphe par paragraphe : les titres restent séparés */
+    text=text.replace(/-\n(\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').replace(/\s{2,}/g,' ').trim();
+    if(!text)continue;
+    const parts=text.match(/[^.!?…»]+(?:[.!?…]+[»”"]?|»|$)\s*/g)||[];
+    for(let p of parts){p=p.trim();if(!p)continue;
+      while(p.length>300){let k=p.lastIndexOf(',',300);if(k<100)k=p.lastIndexOf(' ',300);if(k<1)k=300;out.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim()}
+      if(/\p{L}|\d/u.test(p))out.push(p)}
+  }
   return out;
 }
 async function loadChapter(){
