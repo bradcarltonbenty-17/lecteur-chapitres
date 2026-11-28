@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lecteur de chapitres</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+/* VOICE: calme, chaleureux, un objet de lecture qu'on garde près de soi
+   IDEA: un lecteur de livre audio relié toile — la table des matières devient une playlist
+   PICTURE: la page en cours de lecture, la phrase lue surlignée, sous un bandeau de lecture
+   COLOUR and TYPE: toile vert profond #0f3d3e, papier blanc, accent corail #ff6b4a ; Fraunces + Inter
+   LAYOUT: bandeau lecteur en haut, chapitres à gauche, texte lu à droite ; empilé sous 760px */
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f7f5,#0b1515);--card:light-dark(#fff,#122323);--ink:light-dark(#13201f,#e6efed);
+--mut:light-dark(#5b6b69,#94a8a5);--line:light-dark(#dfe5e3,#203836);--cloth:#0f3d3e;--acc:#ff6b4a;--hl:light-dark(#ffe2d9,#5a2a1f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Fraunces,Georgia,serif;font-weight:700;line-height:1.05;margin:0;text-wrap:balance}
+button,select,input{font:inherit;font-size:16px}
+button{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 14px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible,label:focus-within{outline:3px solid var(--acc);outline-offset:2px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#1a0a05;font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+select,input[type=time]{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 10px}
+.top{background:var(--cloth);color:#eef6f4;padding:clamp(20px,3vw,36px) max(5vw,16px)}
+.top h1{font-size:clamp(30px,4.4vw,46px)}
+.top p{margin:8px 0 0;color:#b9d4cf;max-width:62ch}
+.drop{margin-top:20px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.file{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:10px;background:var(--acc);color:#1a0a05;font-weight:600;cursor:pointer}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+#book{color:#fff;font-weight:500}
+.player{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:12px max(5vw,16px);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.player .now{flex:1 1 220px;font-size:14px;color:var(--mut)}
+.player .now b{display:block;color:var(--ink);font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:6px;background:var(--line);border-radius:3px;margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.opts{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:14px;color:var(--mut)}
+.opts label{display:flex;gap:6px;align-items:center}
+input[type=range]{width:110px;accent-color:var(--acc)}
+main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;padding:24px max(5vw,16px) 64px;max-width:1240px;margin:0 auto}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.panel h2{font-size:22px;margin-bottom:6px}
+.hint{font-size:14px;color:var(--mut);margin:0 0 12px}
+.chs{list-style:none;margin:0;padding:0;max-height:62vh;overflow:auto}
+.chs li{display:flex;gap:10px;align-items:center;padding:8px 4px;border-top:1px solid var(--line)}
+.chs li.lv1{padding-left:22px}.chs li.lv2{padding-left:40px}
+.chs li.on{background:var(--hl);border-radius:8px}
+.chs input{width:20px;height:20px;accent-color:var(--acc);flex:none}
+.chs .t{flex:1;cursor:pointer}.chs .p{font-size:13px;color:var(--mut);white-space:nowrap}
+.chs .go{min-height:36px;padding:0 10px;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+.queue{margin:10px 0 0;padding-left:20px;font-size:15px}
+.reader{font-family:Fraunces,Georgia,serif;font-size:19px;line-height:1.7;max-height:75vh;overflow:auto}
+.reader .s{cursor:pointer;border-radius:4px;transition:background .2s}
+.reader .s:hover{background:var(--line)}
+.reader .s.cur{background:var(--hl)}
+.empty{color:var(--mut);font-family:Inter,sans-serif;font-size:16px}
+.note{font-size:13px;color:var(--mut);margin-top:10px}
+#sched{font-size:14px;color:var(--acc);font-weight:600}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}.chs{max-height:46vh}.reader{max-height:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Écoutez votre livre, chapitre par chapitre</h1>
+  <p>Joignez un PDF : la table des matières du livre devient une liste de lecture. Choisissez un, deux ou dix chapitres, lancez la lecture ou programmez-la à l'heure voulue.</p>
+  <div class="drop">
+    <label class="file">Joindre un livre PDF<input type="file" id="pdf" accept="application/pdf"></label>
+    <span id="book">Aucun livre chargé</span>
+  </div>
+</header>
+
+<div class="player">
+  <button class="pri" id="play" disabled aria-label="Lecture">▶ Lire</button>
+  <button id="prev" disabled aria-label="Phrase précédente">⏮</button>
+  <button id="next" disabled aria-label="Phrase suivante">⏭</button>
+  <button id="stop" disabled>■ Arrêter</button>
+  <div class="now"><b id="nowT">Prêt</b><span id="nowS">Choisissez des chapitres</span><div class="bar"><i id="prog"></i></div></div>
+  <div class="opts">
+    <label>Voix <select id="voice"></select></label>
+    <label>Vitesse <input type="range" id="rate" min="0.6" max="1.6" step="0.05" value="1"><span id="rateV">1.0×</span></label>
+  </div>
+</div>
+
+<main>
+  <section class="panel">
+    <h2>Chapitres</h2>
+    <p class="hint" id="chHint">Les chapitres apparaîtront ici après le chargement du livre.</p>
+    <ul class="chs" id="chs"></ul>
+    <div class="row">
+      <button id="all" disabled>Tout cocher</button>
+      <button id="none" disabled>Tout décocher</button>
+    </div>
+    <h2 style="margin-top:22px;font-size:19px">Programmer la lecture</h2>
+    <p class="hint">Les chapitres cochés seront lus à la suite, dans l'ordre du livre.</p>
+    <div class="row">
+      <input type="time" id="at" aria-label="Heure de début">
+      <button id="schedBtn" disabled>Programmer</button>
+      <button id="readSel" class="pri" disabled>Lire la sélection</button>
+    </div>
+    <div id="sched"></div>
+    <ol class="queue" id="queue"></ol>
+    <p class="note">La lecture programmée se déclenche tant que cette page reste ouverte.</p>
+  </section>
+  <section class="panel">
+    <h2 id="rdT">Texte lu</h2>
+    <p class="hint">Touchez une phrase pour reprendre la lecture à cet endroit.</p>
+    <div class="reader" id="reader"><p class="empty">Le texte du chapitre s'affichera ici, la phrase en cours surlignée.</p></div>
+  </section>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const synth=window.speechSynthesis;
+const N=window.AndroidTTS||null; /* moteur vocal natif quand l'appli tourne sur Android */
+let pdf=null,bookName='',chapters=[],pageText=[],queue=[],qi=0,sents=[],si=0,playing=false,paused=false,timer=null,voices=[],gen=0;
+const cancel=()=>{gen++;if(N)N.stop();else if(synth)synth.cancel()};
+
+if(window.pdfjsLib&&!window.pdfjsWorker){pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'}
+
+/* ---------- voix ---------- */
+function loadVoices(){
+  if(N){
+    try{voices=JSON.parse(N.voices())}catch(e){voices=[]}
+    const score=v=>(/^fr/i.test(v.lang)?100:0)+(v.q>=400?30:0)+(v.net?0:5);
+    voices.sort((a,b)=>score(b)-score(a));
+    voices.forEach(v=>v.label=`${v.lang}${v.q>=400?' · haute qualité':''}${v.net?' · en ligne':''} · ${v.name}`);
+  }else{
+    if(!synth)return;
+    voices=synth.getVoices().map(v=>({name:v.name,lang:v.lang,v,label:`${v.name} (${v.lang})`}));
+    const score=v=>(/^fr/i.test(v.lang)?100:0)+(/natural|neural|online|premium|enhanced|google/i.test(v.name)?50:0);
+    voices.sort((a,b)=>score(b)-score(a));
+  }
+  const saved=store.get('lc-voice');
+  $('voice').innerHTML=voices.map((v,i)=>`<option value="${i}">${esc(v.label)}</option>`).join('');
+  const idx=voices.findIndex(v=>v.name===saved);
+  $('voice').value=idx>=0?idx:0;
+}
+window.__ttsReady=loadVoices;
+loadVoices();if(!N&&synth)synth.onvoiceschanged=loadVoices;
+$('voice').onchange=()=>{const v=voices[$('voice').value];if(v)store.set('lc-voice',v.name);if(playing&&!paused){cancel();speak()}};
+const r0=store.get('lc-rate');if(r0){$('rate').value=r0}
+const showRate=()=>$('rateV').textContent=(+$('rate').value).toFixed(1)+'×';showRate();
+$('rate').oninput=()=>{showRate();store.set('lc-rate',$('rate').value)};
+$('rate').onchange=()=>{if(playing&&!paused){cancel();speak()}};
+
+/* ---------- PDF ---------- */
+$('pdf').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  if(!window.pdfjsLib){$('book').textContent='Le lecteur PDF n’a pas pu se charger.';return}
+  stopAll();bookName=f.name.replace(/\.pdf$/i,'');
+  $('book').textContent='Lecture du livre…';
+  try{
+    pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
+    pageText=new Array(pdf.numPages);
+    chapters=await fromOutline();
+    let src='la table des matières du livre';
+    if(chapters.length<2){$('book').textContent='Recherche des chapitres dans le texte…';await allPages();chapters=fromHeadings();src='les titres trouvés dans le texte'}
+    if(chapters.length<2){chapters=[];for(let p=1;p<=pdf.numPages;p+=10)chapters.push({title:`Pages ${p}–${Math.min(p+9,pdf.numPages)}`,page:p,level:0});src='des tranches de 10 pages (aucun chapitre détecté)'}
+    chapters.forEach((c,i)=>{const nx=chapters.slice(i+1).find(d=>d.level<=c.level);c.end=nx?Math.max(c.page,nx.page-1):pdf.numPages});
+    $('book').textContent=`${bookName} — ${pdf.numPages} pages`;
+    $('chHint').textContent=`${chapters.length} chapitres, d’après ${src}.`;
+    renderChapters();['all','none','schedBtn','readSel'].forEach(id=>$(id).disabled=false);
+  }catch(err){$('book').textContent='Impossible d’ouvrir ce PDF.';console.log(err)}
+};
+async function fromOutline(){
+  const out=await pdf.getOutline();if(!out)return[];
+  const list=[];
+  async function walk(items,level){for(const it of items){
+    try{let d=it.dest;if(typeof d==='string')d=await pdf.getDestination(d);
+      if(d&&d[0]){const p=typeof d[0]==='object'?await pdf.getPageIndex(d[0])+1:d[0]+1;list.push({title:it.title.trim(),page:p,level:Math.min(level,2)})}}catch(e){}
+    if(it.items&&it.items.length&&level<2)await walk(it.items,level+1)}}
+  await walk(out,0);
+  list.sort((a,b)=>a.page-b.page);return list;
+}
+async function getPage(p){
+  if(pageText[p-1]!=null)return pageText[p-1];
+  const pg=await pdf.getPage(p),tc=await pg.getTextContent();
+  let s='',lastY=null;
+  for(const it of tc.items){const y=it.transform[5];if(lastY!==null&&Math.abs(y-lastY)>2)s+='\n';s+=it.str;lastY=y}
+  return pageText[p-1]=s;
+}
+async function allPages(){for(let p=1;p<=pdf.numPages;p++){await getPage(p);if(p%20===0)$('book').textContent=`Analyse… page ${p}/${pdf.numPages}`}}
+function fromHeadings(){
+  const re=/^\s*((chapitre|chapter|partie|part|livre)\s+([0-9]+|[IVXLC]+|premier|un|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\b.{0,70})$/im;
+  const list=[];pageText.forEach((t,i)=>{const m=(t||'').match(re);if(m)list.push({title:m[1].trim(),page:i+1,level:0})});
+  return list;
+}
+
+/* ---------- liste des chapitres ---------- */
+function renderChapters(){
+  const sel=new Set(store.get('lc-sel-'+bookName)||[]);
+  $('chs').innerHTML=chapters.map((c,i)=>`<li class="lv${c.level}" data-i="${i}"><input type="checkbox" id="c${i}" ${sel.has(i)?'checked':''} aria-label="Sélectionner ${esc(c.title)}"><label class="t" for="c${i}">${esc(c.title)}</label><span class="p">p. ${c.page}</span><button class="go" data-go="${i}" aria-label="Lire ${esc(c.title)}">▶</button></li>`).join('');
+  updQueue();
+}
+$('chs').onchange=()=>{store.set('lc-sel-'+bookName,selected());updQueue()};
+$('chs').onclick=e=>{const b=e.target.closest('[data-go]');if(b)start([+b.dataset.go])};
+const selected=()=>chapters.map((c,i)=>$('c'+i)&&$('c'+i).checked?i:-1).filter(i=>i>=0);
+function updQueue(){const s=selected();$('queue').innerHTML=s.map(i=>`<li>${esc(chapters[i].title)}</li>`).join('');$('readSel').textContent=s.length?`Lire la sélection (${s.length})`:'Lire la sélection'}
+$('all').onclick=()=>{chapters.forEach((c,i)=>$('c'+i).checked=true);$('chs').onchange()};
+$('none').onclick=()=>{chapters.forEach((c,i)=>$('c'+i).checked=false);$('chs').onchange()};
+$('readSel').onclick=()=>{const s=selected();if(s.length)start(s);else $('nowS').textContent='Cochez au moins un chapitre'};
+
+/* ---------- programmation ---------- */
+$('schedBtn').onclick=()=>{
+  const s=selected(),v=$('at').value;
+  if(!s.length){$('sched').textContent='Cochez d’abord les chapitres à lire.';return}
+  if(!v){$('sched').textContent='Choisissez une heure.';return}
+  const [h,m]=v.split(':').map(Number),t=new Date();t.setHours(h,m,0,0);if(t<=new Date())t.setDate(t.getDate()+1);
+  clearTimeout(timer);
+  /* amorce la synthèse pendant le clic, pour que le navigateur autorise la lecture différée */
+  if(!N&&synth){const u=new SpeechSynthesisUtterance(' ');u.volume=0;synth.speak(u)}
+  timer=setTimeout(()=>{$('sched').textContent='';start(s)},t-new Date());
+  $('sched').innerHTML=`Lecture programmée à ${esc(v)} — ${s.length} chapitre(s). <button id="cancelS" style="min-height:36px">Annuler</button>`;
+  $('cancelS').onclick=()=>{clearTimeout(timer);$('sched').textContent='Programmation annulée.'};
+};
+
+/* ---------- lecture ---------- */
+function split(text){
+  text=text.replace(/-\n(\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').replace(/\s{2,}/g,' ').trim();
+  const parts=text.match(/[^.!?…»]+(?:[.!?…]+[»”"]?|»|$)\s*/g)||[];
+  const out=[];for(let p of parts){p=p.trim();if(!p)continue;
+    while(p.length>220){let k=p.lastIndexOf(',',220);if(k<80)k=p.lastIndexOf(' ',220);if(k<1)k=220;out.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim()}
+    if(/\p{L}|\d/u.test(p))out.push(p)}
+  return out;
+}
+async function loadChapter(){
+  const c=chapters[queue[qi]];
+  $('nowT').textContent=c.title;$('rdT').textContent=c.title;$('nowS').textContent='Préparation du texte…';
+  let t='';for(let p=c.page;p<=c.end;p++)t+=await getPage(p)+'\n';
+  sents=split(t);
+  $('reader').innerHTML=sents.length?sents.map((s,i)=>`<span class="s" data-s="${i}">${esc(s)}</span> `).join(''):'<p class="empty">Aucun texte lisible sur ces pages (PDF scanné ?).</p>';
+  document.querySelectorAll('.chs li').forEach(li=>li.classList.toggle('on',+li.dataset.i===queue[qi]));
+  const saved=store.get('lc-pos-'+bookName);
+  si=saved&&saved.ch===queue[qi]&&saved.s<sents.length?saved.s:0;
+}
+async function start(list){
+  if(!synth&&!N){$('nowS').textContent='Ce navigateur ne propose pas la lecture à voix haute.';return}
+  cancel();queue=list;qi=0;playing=true;paused=false;
+  await loadChapter();ctrl();speak();
+}
+/* Android : tout le chapitre est confié au moteur natif, qui continue même écran éteint */
+window.__ttsStart=(g,i)=>{if(g!==gen||!playing||paused)return;si=i;mark()};
+window.__ttsDone=(g,i)=>{if(g!==gen||!playing||paused)return;if(i>=sents.length-1){si=sents.length;nextChapter()}};
+function speak(){
+  if(!playing)return;
+  if(si>=sents.length){nextChapter();return}
+  const v=voices[$('voice').value];
+  if(N){gen++;N.speakList(gen,JSON.stringify(sents),si,v?v.name:'',+$('rate').value);mark();return}
+  const u=new SpeechSynthesisUtterance(sents[si]);
+  if(v){u.voice=v.v;u.lang=v.lang}else u.lang='fr-FR';
+  u.rate=+$('rate').value;
+  const my=si;
+  u.onend=()=>{if(playing&&!paused&&si===my){si++;speak()}};
+  u.onerror=ev=>{if(ev.error!=='interrupted'&&ev.error!=='canceled'&&playing&&si===my){si++;speak()}};
+  mark();synth.speak(u);
+}
+function mark(){
+  document.querySelectorAll('.s.cur').forEach(e=>e.classList.remove('cur'));
+  const el=document.querySelector(`.s[data-s="${si}"]`);
+  if(el){el.classList.add('cur');el.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'})}
+  $('prog').style.width=(sents.length?si/sents.length*100:0)+'%';
+  $('nowS').textContent=`Chapitre ${qi+1}/${queue.length} · phrase ${Math.min(si+1,sents.length)}/${sents.length}`;
+  store.set('lc-pos-'+bookName,{ch:queue[qi],s:si});
+}
+async function nextChapter(){
+  store.set('lc-pos-'+bookName,null);
+  if(qi<queue.length-1){qi++;await loadChapter();si=0;speak()}
+  else{playing=false;$('nowS').textContent='Lecture terminée';$('prog').style.width='100%';ctrl()}
+}
+function stopAll(){playing=false;paused=false;cancel();ctrl()}
+function ctrl(){
+  $('play').disabled=!queue.length;$('prev').disabled=$('next').disabled=$('stop').disabled=!playing;
+  $('play').textContent=playing&&!paused?'❚❚ Pause':'▶ Lire';
+}
+$('play').onclick=()=>{
+  if(!playing){playing=true;paused=false;ctrl();speak();return}
+  if(paused){paused=false;cancel();speak()}else{paused=true;cancel();$('nowS').textContent='En pause'}
+  ctrl();
+};
+$('stop').onclick=()=>{stopAll();$('nowS').textContent='Arrêté'};
+$('next').onclick=()=>{cancel();si=Math.min(si+1,sents.length);paused=false;ctrl();speak()};
+$('prev').onclick=()=>{cancel();si=Math.max(si-1,0);paused=false;ctrl();speak()};
+$('reader').onclick=e=>{const s=e.target.closest('.s');if(!s||!queue.length)return;cancel();si=+s.dataset.s;playing=true;paused=false;ctrl();speak()};
+document.addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.code==='Space'&&queue.length){e.preventDefault();$('play').click()}});
+}
+</script>
+</body>
+</html>
