@@ -19,6 +19,7 @@
 --mut:light-dark(#5b6b69,#94a8a5);--line:light-dark(#dfe5e3,#203836);--cloth:#0f3d3e;--acc:#ff6b4a;--hl:light-dark(#ffe2d9,#5a2a1f)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2{font-family:Fraunces,Georgia,serif;font-weight:700;line-height:1.05;margin:0;text-wrap:balance}
 button,select,input{font:inherit;font-size:16px}
@@ -83,6 +84,7 @@ main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;p
   <div class="now"><b id="nowT">Prêt</b><span id="nowS">Choisissez des chapitres</span><div class="bar"><i id="prog"></i></div></div>
   <div class="opts">
     <label>Voix <select id="voice"></select></label>
+    <label id="trWrap" hidden><input type="checkbox" id="tr" checked style="width:20px;height:20px;accent-color:var(--acc)"> Lire en français (traduction auto)</label>
     <label>Vitesse <input type="range" id="rate" min="0.6" max="1.6" step="0.05" value="1"><span id="rateV">1.0×</span></label>
   </div>
 </div>
@@ -162,7 +164,7 @@ const status=t=>$('book').textContent=t;
 
 $('pdf').onchange=async e=>{
   const files=[...e.target.files];if(!files.length)return;
-  stopAll();const f=files[0];
+  stopAll();sentCache={};const f=files[0];
   const h=new Uint8Array(await f.slice(0,4).arrayBuffer());
   const isPdf=h[0]===0x25&&h[1]===0x50&&h[2]===0x44,isZip=h[0]===0x50&&h[1]===0x4b;
   const isImg=files.every(x=>/^image\//.test(x.type)||/\.(jpe?g|png|webp|bmp|gif|heic)$/i.test(x.name));
@@ -338,11 +340,55 @@ function split(all){
   }
   return out;
 }
+/* ---------- traduction automatique vers le français (Android, ML Kit sur l'appareil) ---------- */
+const canTr=!!(N&&N.translate&&N.langId);
+const trWait={};let trId=0,sentCache={};
+window.__langDone=(id,c)=>{const r=trWait[id];if(r){delete trWait[id];r.res(c||'und')}};
+window.__trProg=(id,i,n)=>{const r=trWait[id];if(r&&r.prog)r.prog(i,n)};
+window.__trDone=(id,s)=>{const r=trWait[id];if(r){delete trWait[id];let v=null;try{v=s?JSON.parse(s):null}catch(e){}r.res(v)}};
+const langId=t=>new Promise(res=>{const id=++trId;trWait[id]={res};N.langId(id,t)});
+const translate=(src,arr,prog)=>new Promise(res=>{const id=++trId;trWait[id]={res,prog};N.translate(id,src,JSON.stringify(arr))});
+const trOn=()=>canTr&&$('tr').checked;
+if(canTr){$('trWrap').hidden=false;const t0=store.get('lc-tr');$('tr').checked=t0!==false}
+$('tr').onchange=()=>{store.set('lc-tr',$('tr').checked);sentCache={};if(playing){cancel();loadChapter().then(()=>{if(!paused)speak()})}};
+
+/* découpe en morceaux de ~500 caractères en gardant les paragraphes */
+function chunks(t){
+  const out=[];
+  for(const para of t.split(/\n\s*\n/)){
+    const p=para.replace(/-\n(\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').replace(/\s{2,}/g,' ').trim();if(!p)continue;
+    const ss=p.match(/[^.!?…]+(?:[.!?…]+[»”"]?|$)\s*/g)||[p];
+    let cur='';for(const s of ss){if(cur&&cur.length+s.length>500){out.push({t:cur.trim(),np:false});cur=''}cur+=s}
+    if(cur.trim())out.push({t:cur.trim(),np:false});
+    if(out.length)out[out.length-1].np=true;
+  }
+  return out;
+}
+function chapterSents(ci){
+  const on=trOn(),key=ci+'|'+on;
+  if(sentCache[key])return sentCache[key];
+  return sentCache[key]=(async()=>{
+    const c=chapters[ci];let t='';for(let p=c.page;p<=c.end;p++)t+=await getPage(p)+'\n\n';
+    if(!on)return{s:split(t)};
+    const sample=t.replace(/\s+/g,' ').trim().slice(0,1500);
+    const lang=sample.length>30?await langId(sample):'und';
+    if(lang==='fr'||lang==='und')return{s:split(t)};
+    const ch=chunks(t);
+    const show=(i,n)=>{if(queue[qi]===ci&&sents.length===0)$('nowS').textContent=`Traduction en français… ${Math.round(i/n*100)} %`};
+    const out=await translate(lang,ch.map(x=>x.t),show);
+    if(!out)return{s:split(t),err:'Traduction impossible : le module se télécharge une seule fois, il faut internet la première fois.'};
+    return{s:split(out.map((x,i)=>x+(ch[i].np?'\n\n':' ')).join('')),from:lang};
+  })();
+}
 async function loadChapter(){
   const c=chapters[queue[qi]];
-  $('nowT').textContent=c.title;$('rdT').textContent=c.title;$('nowS').textContent='Préparation du texte…';
-  let t='';for(let p=c.page;p<=c.end;p++)t+=await getPage(p)+'\n';
-  sents=split(t);
+  $('nowT').textContent=c.title;$('rdT').textContent=c.title;$('nowS').textContent=trOn()?'Préparation et traduction si besoin…':'Préparation du texte…';
+  sents=[];$('reader').innerHTML='<p class="empty">Préparation du chapitre…</p>';
+  const r=await chapterSents(queue[qi]);
+  sents=r.s;
+  if(r.err)$('sched').textContent=r.err;
+  if(r.from)$('rdT').textContent=`${c.title} — traduit de l’${r.from==='en'?'anglais':r.from}`;
+  if(queue[qi+1]!=null)chapterSents(queue[qi+1]); /* prépare le chapitre suivant pendant la lecture */
   $('reader').innerHTML=sents.length?sents.map((s,i)=>`<span class="s" data-s="${i}">${esc(s)}</span> `).join(''):'<p class="empty">Aucun texte lisible sur ces pages (PDF scanné ?).</p>';
   document.querySelectorAll('.chs li').forEach(li=>li.classList.toggle('on',+li.dataset.i===queue[qi]));
   const saved=store.get('lc-pos-'+bookName);

@@ -19,6 +19,12 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.Translator
+import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -47,6 +53,8 @@ class MainActivity : Activity() {
     private var fileCb: ValueCallback<Array<Uri>>? = null
     private var wake: PowerManager.WakeLock? = null
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val langClient by lazy { LanguageIdentification.getClient() }
+    private val translators = java.util.concurrent.ConcurrentHashMap<String, Translator>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -224,6 +232,43 @@ class MainActivity : Activity() {
             gen.incrementAndGet()
             sys?.stop()
             holdWake(false)
+        }
+
+        @JavascriptInterface
+        fun langId(id: Int, text: String) {
+            fun done(c: String) = js("window.__langDone&&window.__langDone($id,${JSONObject.quote(c)})")
+            try {
+                langClient.identifyLanguage(text)
+                    .addOnSuccessListener { c -> done(c ?: "und") }
+                    .addOnFailureListener { done("und") }
+            } catch (t: Throwable) { done("und") }
+        }
+
+        /* traduit une liste de morceaux vers le français, un par un, avec progression */
+        @JavascriptInterface
+        fun translate(id: Int, src: String, json: String) {
+            fun done(arr: JSONArray?) = js("window.__trDone&&window.__trDone($id,${if (arr == null) "null" else JSONObject.quote(arr.toString())})")
+            try {
+                val from = TranslateLanguage.fromLanguageTag(src) ?: return done(null)
+                val input = JSONArray(json)
+                val tr = translators.getOrPut(from) {
+                    Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(from).setTargetLanguage(TranslateLanguage.FRENCH).build())
+                }
+                tr.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                    .addOnSuccessListener {
+                        val out = arrayOfNulls<String>(input.length())
+                        fun step(i: Int) {
+                            if (i >= input.length()) { done(JSONArray(out.map { it ?: "" })); return }
+                            if (i % 3 == 0) js("window.__trProg&&window.__trProg($id,$i,${input.length()})")
+                            val s = input.getString(i)
+                            tr.translate(s)
+                                .addOnSuccessListener { r -> out[i] = r; step(i + 1) }
+                                .addOnFailureListener { out[i] = s; step(i + 1) }
+                        }
+                        step(0)
+                    }
+                    .addOnFailureListener { done(null) }
+            } catch (t: Throwable) { Log.e(tag, "traduction", t); done(null) }
         }
 
         @JavascriptInterface
