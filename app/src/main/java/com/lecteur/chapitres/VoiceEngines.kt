@@ -36,11 +36,11 @@ class VoiceEngines(private val ctx: Context, private val js: (String) -> Unit) {
 
     val models = listOf(
         Model("st", "Supertonic 3", "La plus naturelle et expressive · 10 voix · intégrée", null, (1..10).map { "voix $it" }),
-        Model("miro", "Miro (homme)", "Haute qualité, très claire · prononciation précise", "vits-piper-fr_FR-miro-high", listOf("Miro")),
-        Model("siwis", "Siwis (femme)", "Voix féminine douce · prononciation précise", "vits-piper-fr_FR-siwis-medium", listOf("Siwis")),
-        Model("upmc", "Jessica et Pierre", "Une voix de femme et une d'homme · prononciation précise", "vits-piper-fr_FR-upmc-medium", listOf("Jessica", "Pierre")),
-        Model("tom", "Tom (homme)", "Voix masculine posée · prononciation précise", "vits-piper-fr_FR-tom-medium", listOf("Tom")),
-        Model("tjiho", "Tjiho (homme)", "Voix masculine expressive · prononciation précise", "vits-piper-fr_FR-tjiho-model3", listOf("Tjiho")),
+        Model("miro", "Miro (homme)", "Haute qualité, très claire · prononciation précise · 67 Mo", "vits-piper-fr_FR-miro-high", listOf("Miro")),
+        Model("siwis", "Siwis (femme)", "Voix féminine douce · prononciation précise · 67 Mo", "vits-piper-fr_FR-siwis-medium", listOf("Siwis")),
+        Model("upmc", "Jessica et Pierre", "Une voix de femme et une d'homme · prononciation précise · 80 Mo", "vits-piper-fr_FR-upmc-medium", listOf("Jessica", "Pierre")),
+        Model("tom", "Tom (homme)", "Voix masculine posée · prononciation précise · 67 Mo", "vits-piper-fr_FR-tom-medium", listOf("Tom")),
+        Model("tjiho", "Tjiho (homme)", "Voix masculine expressive · prononciation précise · 67 Mo", "vits-piper-fr_FR-tjiho-model3", listOf("Tjiho")),
     )
 
     private val lock = Object()
