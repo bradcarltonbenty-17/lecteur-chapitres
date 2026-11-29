@@ -42,13 +42,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
     private val tag = "Lecteur"
-    private val modelDir = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
     private val pickFile = 1
 
     private lateinit var web: WebView
     private var sys: TextToSpeech? = null
     @Volatile private var sysReady = false
-    @Volatile private var neural: OfflineTts? = null
+    private val engines by lazy { VoiceEngines(this) { c -> js(c) } }
     private val gen = AtomicInteger(0)
     private var fileCb: ValueCallback<Array<Uri>>? = null
     private var wake: PowerManager.WakeLock? = null
@@ -95,25 +94,8 @@ class MainActivity : Activity() {
             notifyReady()
         }
 
-        /* chargement de la voix neuronale (quelques secondes) */
-        Thread {
-            try {
-                val st = OfflineTtsSupertonicModelConfig(
-                    durationPredictor = "$modelDir/duration_predictor.int8.onnx",
-                    textEncoder = "$modelDir/text_encoder.int8.onnx",
-                    vectorEstimator = "$modelDir/vector_estimator.int8.onnx",
-                    vocoder = "$modelDir/vocoder.int8.onnx",
-                    ttsJson = "$modelDir/tts.json",
-                    unicodeIndexer = "$modelDir/unicode_indexer.bin",
-                    voiceStyle = "$modelDir/voice.bin",
-                )
-                val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-                neural = OfflineTts(assetManager = assets, config = OfflineTtsConfig(model = OfflineTtsModelConfig(supertonic = st, numThreads = threads)))
-                notifyReady()
-            } catch (t: Throwable) {
-                Log.e(tag, "Voix neuronale indisponible", t)
-            }
-        }.start()
+        /* chargement de la voix neuronale intégrée (quelques secondes) */
+        Thread { engines.init(); notifyReady() }.start()
 
         web.addJavascriptInterface(Bridge(), "AndroidTTS")
         web.loadUrl("file:///android_asset/index.html")
@@ -137,70 +119,11 @@ class MainActivity : Activity() {
         } else wake?.let { if (it.isHeld) it.release() }
     }
 
-    /* Lecture neuronale : une phrase est synthétisée pendant que la précédente est jouée */
-    private fun playNeural(g: Int, list: JSONArray, start: Int, sid: Int, speed: Float) {
-        val tts = neural ?: return
-        Thread {
-            val q = ArrayBlockingQueue<Pair<Int, FloatArray>>(3)
-            val producer = Thread {
-                for (i in start until list.length()) {
-                    if (gen.get() != g) break
-                    val samples = try {
-                        synchronized(tts) {
-                            tts.generateWithConfig(list.getString(i), GenerationConfig(sid = sid, speed = speed, numSteps = 6, extra = mapOf("lang" to "fr"))).samples
-                        }
-                    } catch (t: Throwable) { Log.e(tag, "synthèse", t); FloatArray(0) }
-                    while (gen.get() == g && !q.offer(i to samples, 200, TimeUnit.MILLISECONDS)) { }
-                }
-                while (gen.get() == g && !q.offer(-1 to FloatArray(0), 200, TimeUnit.MILLISECONDS)) { }
-            }
-            producer.start()
-
-            val sr = tts.sampleRate()
-            val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(minBuf * 2)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-            val pause = FloatArray((sr * 0.18).toInt())
-            track.play()
-            var last = -1
-            var finished = false
-            while (gen.get() == g) {
-                val item = q.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                if (item.first < 0) { finished = true; break }
-                callId("__ttsStart", "$g:${item.first}")
-                val s = item.second
-                var off = 0
-                while (off < s.size && gen.get() == g) {
-                    val n = minOf(2048, s.size - off)
-                    val w = track.write(s, off, n, AudioTrack.WRITE_BLOCKING)
-                    if (w <= 0) break
-                    off += w
-                }
-                if (gen.get() == g) track.write(pause, 0, pause.size, AudioTrack.WRITE_BLOCKING)
-                last = item.first
-            }
-            if (finished && gen.get() == g) {
-                track.stop()
-                Thread.sleep(250)
-                callId("__ttsDone", "$g:$last")
-            } else {
-                track.pause(); track.flush()
-            }
-            track.release()
-        }.start()
-    }
-
     inner class Bridge {
         @JavascriptInterface
         fun voices(): String {
             val arr = JSONArray()
-            if (neural != null) for (i in 0 until 10) {
-                arr.put(JSONObject().put("name", "neural:$i").put("lang", "fr-FR").put("q", 900).put("net", false).put("neural", true))
-            }
+            engines.addVoices(arr)
             if (sysReady) try {
                 for (v in sys!!.voices) {
                     if (v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true) continue
@@ -210,21 +133,31 @@ class MainActivity : Activity() {
             return arr.toString()
         }
 
+        @JavascriptInterface fun catalog(): String = engines.catalogJson()
+        @JavascriptInterface fun download(key: String) = engines.download(key)
+        @JavascriptInterface fun deleteVoice(key: String) = engines.delete(key)
+
         @JavascriptInterface
-        fun speakList(g: Int, json: String, start: Int, voice: String, rate: Float) {
+        fun speakList(g: Int, json: String, pausesJson: String, start: Int, voice: String, rate: Float, steps: Int) {
             gen.set(g)
             sys?.stop()
             val list = try { JSONArray(json) } catch (e: Exception) { return }
+            val pauses = try { JSONArray(pausesJson) } catch (e: Exception) { JSONArray() }
             holdWake(true)
-            if (voice.startsWith("neural:") && neural != null) {
-                playNeural(g, list, maxOf(0, start), voice.substringAfter(':').toIntOrNull() ?: 0, rate)
+            if (voice.startsWith("neural:") && engines.libOk) {
+                val p = voice.split(":")
+                engines.play(gen, g, list, pauses, maxOf(0, start), p.getOrElse(1) { "st" }, p.getOrNull(2)?.toIntOrNull() ?: 0, rate, steps.coerceIn(2, 32),
+                    { i -> callId("__ttsStart", "$g:$i") }, { i -> callId("__ttsDone", "$g:$i") })
                 return
             }
             val t = sys ?: return
             if (!sysReady) return
             if (voice.isNotEmpty()) t.voices?.firstOrNull { it.name == voice }?.let { t.voice = it }
             t.setSpeechRate(rate)
-            for (i in maxOf(0, start) until list.length()) t.speak(list.getString(i), TextToSpeech.QUEUE_ADD, null, "$g:$i")
+            for (i in maxOf(0, start) until list.length()) {
+                t.speak(list.getString(i), TextToSpeech.QUEUE_ADD, null, "$g:$i")
+                t.playSilentUtterance(pauses.optInt(i, 200).toLong(), TextToSpeech.QUEUE_ADD, "pause")
+            }
         }
 
         @JavascriptInterface

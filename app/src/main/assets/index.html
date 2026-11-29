@@ -62,6 +62,12 @@ main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;p
 .empty{color:var(--mut);font-family:Inter,sans-serif;font-size:16px}
 .note{font-size:13px;color:var(--mut);margin-top:10px}
 #sched{font-size:14px;color:var(--acc);font-weight:600}
+.vcat{display:grid;gap:8px}
+.vm{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.vm span{display:block;font-size:13px;color:var(--mut)}.vm em{font-style:normal;font-size:14px;color:var(--mut);white-space:nowrap}
+.dlist{list-style:none;padding:0;margin:10px 0 0;font-size:15px}
+.dlist li{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding:4px 0}
+.dlist button{min-height:36px}
 @media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}.chs{max-height:46vh}.reader{max-height:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -108,6 +114,24 @@ main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;p
     <div id="sched"></div>
     <ol class="queue" id="queue"></ol>
     <p class="note">La lecture programmée se déclenche tant que cette page reste ouverte.</p>
+
+    <h2 style="margin-top:22px;font-size:19px">Voix</h2>
+    <div class="row">
+      <label class="hint" style="margin:0;display:flex;gap:8px;align-items:center">Qualité
+        <select id="quality"><option value="5">Standard (rapide)</option><option value="10" selected>Haute</option><option value="16">Maximale</option></select></label>
+      <button id="preview">🔊 Écouter la voix choisie</button>
+    </div>
+    <p class="hint" id="vstat" style="margin-top:8px"></p>
+    <div id="vcat" class="vcat"></div>
+
+    <h2 style="margin-top:22px;font-size:19px">Prononciation</h2>
+    <p class="hint">Un mot mal prononcé ? Indiquez comment le dire (ex. : « Saint-Exupéry » → « Saint-Exupéri »).</p>
+    <div class="row">
+      <input id="da" placeholder="Écrit" aria-label="Mot écrit" style="flex:1 1 120px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 10px">
+      <input id="db" placeholder="À dire" aria-label="Prononciation" style="flex:1 1 120px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 10px">
+      <button id="dadd">Ajouter</button>
+    </div>
+    <ul class="dlist" id="dlist"></ul>
   </section>
   <section class="panel">
     <h2 id="rdT">Texte lu</h2>
@@ -123,7 +147,7 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 const synth=window.speechSynthesis;
 const N=window.AndroidTTS||null; /* moteur vocal natif quand l'appli tourne sur Android */
-let pdf=null,bookName='',chapters=[],pageText=[],queue=[],qi=0,sents=[],si=0,playing=false,paused=false,timer=null,voices=[],gen=0;
+let spoken=[],pauses=[],pdf=null,bookName='',chapters=[],pageText=[],queue=[],qi=0,sents=[],si=0,playing=false,paused=false,timer=null,voices=[],gen=0;
 const cancel=()=>{gen++;if(N)N.stop();else if(synth)synth.cancel()};
 
 if(window.pdfjsLib&&!window.pdfjsWorker){pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'}
@@ -134,7 +158,7 @@ function loadVoices(){
     try{voices=JSON.parse(N.voices())}catch(e){voices=[]}
     const score=v=>(v.neural?300:0)+(/^fr/i.test(v.lang)?100:0)+(v.q>=400?30:0)+(v.net?0:5);
     voices.sort((a,b)=>score(b)-score(a));
-    voices.forEach(v=>v.label=v.neural?`★ Voix naturelle ${+v.name.split(':')[1]+1} (neuronale, hors ligne)`:`Système · ${v.lang}${v.q>=400?' · haute qualité':''}${v.net?' · en ligne':''} · ${v.name}`);
+    voices.forEach(v=>v.label=v.label||(v.neural?`★ Voix naturelle ${v.name}`:`Système · ${v.lang}${v.q>=400?' · haute qualité':''}${v.net?' · en ligne':''} · ${v.name}`));
   }else{
     if(!synth)return;
     voices=synth.getVoices().map(v=>({name:v.name,lang:v.lang,v,label:`${v.name} (${v.lang})`}));
@@ -146,13 +170,158 @@ function loadVoices(){
   const idx=voices.findIndex(v=>v.name===saved);
   $('voice').value=idx>=0?idx:0;
 }
-window.__ttsReady=loadVoices;
+window.__ttsReady=()=>{loadVoices();renderCatalog()};
 loadVoices();if(!N&&synth)synth.onvoiceschanged=loadVoices;
+
+/* ---------- qualité, écoute d'essai, voix à télécharger ---------- */
+const q0=store.get('lc-q');if(q0)$('quality').value=q0;
+$('quality').onchange=()=>{store.set('lc-q',$('quality').value);if(playing&&!paused){cancel();speak()}};
+const steps=()=>+$('quality').value;
+const SAMPLE='Bonjour. Je suis la voix qui va vous lire ce livre. Le 14 juillet 1789, à 9 h 30, M. Dupont ouvrit le chapitre IV et lut les 3 premières pages du XIXe siècle.';
+$('preview').onclick=()=>{
+  const v=voices[$('voice').value];
+  if(playing){stopAll();$('nowS').textContent='Arrêté pour l’écoute d’essai'}
+  cancel();
+  if(N){gen++;N.speakList(gen,JSON.stringify(split(preNorm(SAMPLE)).s.map(speakNorm)),'[]',0,v?v.name:'',+$('rate').value,steps());return}
+  if(!synth)return;
+  for(const s of split(preNorm(SAMPLE)).s){const u=new SpeechSynthesisUtterance(speakNorm(s));if(v){u.voice=v.v;u.lang=v.lang}else u.lang='fr-FR';u.rate=+$('rate').value;synth.speak(u)}
+};
+window.__voiceLoading=on=>{$('vstat').textContent=on?'Chargement de la voix…':''};
+const dl={};
+function renderCatalog(){
+  if(!N||!N.catalog){$('vcat').innerHTML='<p class="hint">Les voix naturelles téléchargeables sont disponibles dans l’application Android.</p>';return}
+  let cat=[];try{cat=JSON.parse(N.catalog())}catch(e){}
+  $('vcat').innerHTML=cat.map(m=>`<div class="vm"><div><b>${esc(m.label)}</b><span>${esc(m.desc)}</span></div>${
+    m.bundled?'<em>Intégrée</em>':dl[m.key]!=null?`<em>${dl[m.key]} %</em>`:m.installed?`<button data-del="${esc(m.key)}">Supprimer</button>`:`<button class="pri" data-dl="${esc(m.key)}">Télécharger</button>`}</div>`).join('');
+}
+$('vcat').onclick=e=>{
+  const d=e.target.closest('[data-dl]'),x=e.target.closest('[data-del]');
+  if(d){dl[d.dataset.dl]=0;N.download(d.dataset.dl);renderCatalog()}
+  if(x){N.deleteVoice(x.dataset.del);renderCatalog();loadVoices()}
+};
+window.__dlProg=(k,p)=>{dl[k]=p;renderCatalog()};
+window.__dlDone=(k,ok)=>{delete dl[k];$('vstat').textContent=ok?'Voix installée : choisissez-la dans le menu « Voix ».':'Échec du téléchargement : vérifiez la connexion et réessayez.';renderCatalog();loadVoices()};
+renderCatalog();
+
+/* ---------- dictionnaire de prononciation personnel ---------- */
+let dict=store.get('lc-dict')||[];
+function renderDict(){$('dlist').innerHTML=dict.map((d,i)=>`<li><span>${esc(d.a)} → <b>${esc(d.b)}</b></span><button data-rm="${i}" aria-label="Retirer">✕</button></li>`).join('')}
+$('dadd').onclick=()=>{const a=$('da').value.trim(),b=$('db').value.trim();if(!a||!b)return;dict.push({a,b});store.set('lc-dict',dict);$('da').value=$('db').value='';renderDict();sentCache={}};
+$('dlist').onclick=e=>{const b=e.target.closest('[data-rm]');if(b){dict.splice(+b.dataset.rm,1);store.set('lc-dict',dict);renderDict();sentCache={}}};
+renderDict();
 $('voice').onchange=()=>{const v=voices[$('voice').value];if(v)store.set('lc-voice',v.name);if(playing&&!paused){cancel();speak()}};
 const r0=store.get('lc-rate');if(r0){$('rate').value=r0}
 const showRate=()=>$('rateV').textContent=(+$('rate').value).toFixed(1)+'×';showRate();
 $('rate').oninput=()=>{showRate();store.set('lc-rate',$('rate').value)};
 $('rate').onchange=()=>{if(playing&&!paused){cancel();speak()}};
+
+/* ---------- normalisation du français : ce que la voix doit vraiment dire ---------- */
+const U=['zéro','un','deux','trois','quatre','cinq','six','sept','huit','neuf','dix','onze','douze','treize','quatorze','quinze','seize','dix-sept','dix-huit','dix-neuf'];
+const T=['','','vingt','trente','quarante','cinquante','soixante'];
+function n99(n){if(n<20)return U[n];const d=Math.floor(n/10),u=n%10;
+  if(d<7)return T[d]+(u===0?'':u===1?' et un':'-'+U[u]);
+  if(d===7)return'soixante'+(u===1?' et onze':'-'+U[10+u]);
+  if(d===8)return u===0?'quatre-vingts':'quatre-vingt-'+U[u];
+  return'quatre-vingt-'+U[10+u]}
+function n999(n){const c=Math.floor(n/100),r=n%100;if(!c)return n99(r);
+  return(c===1?'cent':U[c]+' cent'+(r===0?'s':''))+(r?' '+n99(r):'')}
+function nombre(n){
+  if(!isFinite(n)||n>=1e12)return String(n);if(n===0)return'zéro';
+  const g=Math.floor(n/1e9),m=Math.floor(n/1e6)%1000,k=Math.floor(n/1000)%1000,r=n%1000,p=[];
+  if(g)p.push((g===1?'un':n999(g))+' milliard'+(g>1?'s':''));
+  if(m)p.push((m===1?'un':n999(m))+' million'+(m>1?'s':''));
+  if(k)p.push(k===1?'mille':n999(k).replace(/(cent|vingt)s$/,'$1')+' mille');
+  if(r)p.push(n999(r));
+  return p.join(' ')}
+function ordinal(n,fem){if(n===1)return fem?'première':'premier';
+  let w=nombre(n);
+  if(/cinq$/.test(w))return w+'uième';
+  if(/neuf$/.test(w))return w.replace(/neuf$/,'neuvième');
+  return w.replace(/(quatre-vingt|cent)s$/,'$1').replace(/e$/,'')+'ième'}
+const ROMAN=/^(?=[IVXLCDM]+$)M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+function roman(s){const v={I:1,V:5,X:10,L:50,C:100,D:500,M:1000};let t=0;for(let i=0;i<s.length;i++){const a=v[s[i]],b=v[s[i+1]]||0;t+=a<b?-a:a}return t}
+const isRoman=s=>!!s&&ROMAN.test(s);
+const plur=(n,w)=>n>1||n===0?w.replace(/(\S+)/g,x=>/[sxz]$/.test(x)?x:x+'s'):w;
+const num=s=>{s=s.replace(/[\s\u00a0\u202f.]/g,'');if(s.includes(',')){const[a,b]=s.split(',');return nombre(+a)+' virgule '+(/^0/.test(b)?[...b].map(d=>U[+d]).join(' '):nombre(+b))}return nombre(+s)};
+const numVal=s=>+s.replace(/[\s\u00a0\u202f.]/g,'').replace(',','.');
+const UNITS={km:'kilomètre',kg:'kilo',cm:'centimètre',mm:'millimètre',m:'mètre',g:'gramme',mg:'milligramme',l:'litre',L:'litre',ml:'millilitre',ha:'hectare','km/h':'kilomètre-heure',kW:'kilowatt',W:'watt',Mo:'mégaoctet',Go:'gigaoctet'};
+const KINGS='Louis|Henri|Charles|François|Philippe|Napoléon|Pie|Benoît|Léon|Grégoire|Jean|Paul|Jean-Paul|Élisabeth|Elizabeth|Édouard|Edouard|Guillaume|Richard|Georges|Frédéric|Nicolas|Alexandre|Pierre|Innocent|Clément|Urbain|Boniface|Victor-Emmanuel|Ferdinand|Alphonse|Juan Carlos|Felipe|Carlos|Isabelle|Catherine|Pépin|Childéric|Clovis|Lothaire|Othon|Frédéric-Guillaume|Gustave|Christian|Olaf|Haakon|Constantin|Ramsès|Thoutmôsis|Aménophis|Ptolémée';
+const KEYS='chapitre|livre|partie|tome|acte|scène|volume|section|annexe|leçon|titre|article|chant';
+
+/* 1. avant le découpage : nettoyage, ponctuation et abréviations (le texte affiché en profite) */
+function preNorm(t){
+  return t
+    .replace(/[\uFB00]/g,'ff').replace(/[\uFB01]/g,'fi').replace(/[\uFB02]/g,'fl').replace(/[\uFB03]/g,'ffi').replace(/[\uFB04]/g,'ffl')
+    .replace(/\u00ad/g,'').replace(/[\u2018\u2019\u02bc`´]/g,"'").replace(/[\u201c\u201d\u201e]/g,'"')
+    .replace(/https?:\/\/\S+|www\.\S+/g,'')
+    .replace(/\[\d{1,3}\]|[\u00b9\u00b2\u00b3\u2070-\u2079]+/g,'')
+    .replace(/(\p{Ll}{2,}[.,;:!?»"]?)\d{1,3}(?=\s|$)/gu,'$1')       /* appels de note collés aux mots */
+    .replace(/\bMM\.\s?(?=\p{Lu})/gu,'Messieurs ').replace(/\bM\.\s?(?=\p{Lu})/gu,'Monsieur ')
+    .replace(/\bMmes\b\.?/g,'Mesdames').replace(/\bMme\b\.?/g,'Madame').replace(/\bMlles\b\.?/g,'Mesdemoiselles').replace(/\bMlle\b\.?/g,'Mademoiselle')
+    .replace(/\bDr\.?\s(?=\p{Lu})/gu,'Docteur ').replace(/\bPr\.?\s(?=\p{Lu})/gu,'Professeur ').replace(/\bMe\s(?=\p{Lu})/gu,'Maître ').replace(/\bMgr\.?\s/g,'Monseigneur ')
+    .replace(/\bSt(e?)[-\s](?=\p{Lu})/gu,(x,e)=>'Saint'+e+'-')
+    .replace(/\bav\.\s?J\.-C\./g,'avant Jésus-Christ').replace(/\bapr\.\s?J\.-C\./g,'après Jésus-Christ').replace(/\bJ\.-C\./g,'Jésus-Christ')
+    .replace(/\bc\.-à-d\.?/g,"c'est-à-dire").replace(/\betc\.(?=\s+\p{Ll})/gu,'et cetera').replace(/\betc\./g,'et cetera.').replace(/\bcf\./g,'confer')
+    .replace(/\benv\.\s/g,'environ ').replace(/\bvol\.\s/g,'volume ').replace(/\bchap\.\s/g,'chapitre ').replace(/\bfig\.\s/g,'figure ').replace(/\bex\.\s/g,'exemple ').replace(/\béd\.\s/g,'édition ')
+    .replace(/\bpp\.\s?(?=\d)/g,'pages ').replace(/\bp\.\s?(?=\d)/g,'page ').replace(/\b(?:n°|N°|No\.?)\s?(?=\d)/g,'numéro ')
+    .replace(/\bp\.\s?ex\./g,'par exemple').replace(/\bvs\.?\s/g,'contre ').replace(/\bsq\.|\bsqq\./g,'et suivantes')
+    .replace(/(\p{L})\.(\p{Lu})\.(?:(\p{Lu})\.)?/gu,(x,a,b,c)=>a+b+(c||''))  /* sigles à points : U.S.A. → USA */
+    .replace(/\.{3,}|…/g,'…').replace(/([!?])\1+/g,'$1');
+}
+
+/* 2. au moment de parler : nombres, dates, heures, unités, chiffres romains, majuscules */
+function speakNorm(s){
+  for(const d of dict){const re=new RegExp('(^|[^\\p{L}])'+d.a.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?=$|[^\\p{L}])','giu');s=s.replace(re,(x,p)=>p+d.b)}
+  s=s.replace(/[«»"]/g,'').replace(/^\s*[—–-]\s*/,'').replace(/\s[—–]\s/g,', ').replace(/[—–]/g,', ').replace(/[()]/g,', ').replace(/[*#_~|<>{}\[\]\\]/g,' ').replace(/\s\/\s|\//g,' ');
+  /* chiffres romains */
+  s=s.replace(new RegExp(`(?<!\\p{L})(${KINGS})\\s+([IVXLCDM]+)(er)?(?!\\p{L})`,'gu'),(x,k,r)=>isRoman(r)?k+' '+(roman(r)===1?'premier':nombre(roman(r))):x);
+  s=s.replace(new RegExp(`(?<!\\p{L})(${KEYS})\\s+([IVXLCDM]+)(?!\\p{L})`,'giu'),(x,k,r)=>isRoman(r)?k+' '+nombre(roman(r)):x);
+  s=s.replace(/(?<!\p{L})([IVXLCDM]{2,}|[IVX])(er|re|ère|e|è|ème|eme)(?!\p{L})/gu,(x,r,suf)=>isRoman(r)?ordinal(roman(r),suf==='re'||suf==='ère'):x);
+  if(/^\s*[IVXLCDM]{1,7}\s*[.:—–-]?\s*$/.test(s)&&isRoman(s.replace(/[^IVXLCDM]/g,'')))return nombre(roman(s.replace(/[^IVXLCDM]/g,'')))+'.';
+  s=s.replace(/^\s*([IVXLCDM]{2,7})\s*[.—–-]\s+/,(x,r)=>isRoman(r)?nombre(roman(r))+'. ':x);
+  /* nombres collés en milliers : 10 000 ou 10.000 */
+  s=s.replace(/\b\d{1,3}(?:[\u00a0\u202f ]\d{3})+(?:,\d+)?\b/g,x=>x.replace(/[\u00a0\u202f ]/g,''));
+  s=s.replace(/\b\d{1,3}(?:\.\d{3})+\b(?![.,]\d)/g,x=>x.replace(/\./g,''));
+  /* ordinaux */
+  s=s.replace(/\b1(er|re|ère)(?!\p{L})/gu,(x,f)=>f==='er'?'premier':'première').replace(/\b(\d+)(?:e|è|ème|eme)(?!\p{L})/gu,(x,n)=>ordinal(+n)).replace(/\b2(nd|nde)\b/g,(x,f)=>f==='nd'?'second':'seconde');
+  /* heures */
+  const hm=(x,h,m)=>`${+h===1?'une':nombre(+h)} heure${+h>1?'s':''} ${+m===0?'':nombre(+m)}`.trim();
+  s=s.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g,hm);
+  s=s.replace(/\b([01]?\d|2[0-3])\s?[hH]\s?([0-5]\d)\b/g,(x,h,m)=>`${+h===1?'une':nombre(+h)} heure${+h>1?'s':''} ${+m===0?'':nombre(+m)}`.trim());
+  s=s.replace(/\b([01]?\d|2[0-3])\s?h\b/g,(x,h)=>`${+h===1?'une':nombre(+h)} heure${+h>1?'s':''}`);
+  /* pourcentages, monnaies, degrés, unités */
+  const N_='(\\d+(?:,\\d+)?)';
+  s=s.replace(new RegExp(N_+'\\s?%','g'),(x,n)=>num(n)+' pour cent');
+  s=s.replace(new RegExp(N_+'\\s?€','g'),(x,n)=>num(n)+(numVal(n)>=2||numVal(n)===0?' euros':' euro')).replace(new RegExp('€\\s?'+N_,'g'),(x,n)=>num(n)+(numVal(n)>=2?' euros':' euro'));
+  s=s.replace(new RegExp('\\$\\s?'+N_,'g'),(x,n)=>num(n)+(numVal(n)>=2?' dollars':' dollar')).replace(new RegExp(N_+'\\s?\\$','g'),(x,n)=>num(n)+(numVal(n)>=2?' dollars':' dollar'));
+  s=s.replace(new RegExp('£\\s?'+N_,'g'),(x,n)=>num(n)+(numVal(n)>=2?' livres':' livre'));
+  s=s.replace(new RegExp(N_+'\\s?°\\s?C\\b','g'),(x,n)=>num(n)+(numVal(n)>=2?' degrés Celsius':' degré Celsius')).replace(new RegExp(N_+'\\s?°','g'),(x,n)=>num(n)+(numVal(n)>=2?' degrés':' degré'));
+  s=s.replace(new RegExp(N_+'\\s?(km/h|km|kg|cm|mm|mg|ml|ha|kW|Mo|Go|m|g|l|L|W)(?=[\\s.,;:!?]|$)','g'),(x,n,u)=>num(n)+' '+(numVal(n)>=2?plur(2,UNITS[u]):UNITS[u]));
+  /* années et nombres restants */
+  s=s.replace(/\b\d+(?:,\d+)?\b/g,x=>num(x));
+  s=s.replace(/\s?&\s?/g,' et ').replace(/\s\+\s/g,' plus ').replace(/\s=\s/g,' égale ');
+  /* MOTS EN MAJUSCULES : lus comme des mots, pas lettre par lettre */
+  s=s.replace(/(?<!\p{L})(\p{Lu})(\p{Lu}{3,})(?!\p{L})/gu,(x,a,b)=>/[AEIOUYÀÂÉÈÊËÎÏÔÛÙ]/.test(b)?a+b.toLowerCase():x);
+  return s.replace(/\s+([,.;:!?])/g,'$1').replace(/,\s*,+/g,',').replace(/^\s*,\s*/,'').replace(/\s{2,}/g,' ').trim();
+}
+
+/* en-têtes, pieds de page et numéros de page répétés dans les PDF */
+function cleanPages(arr){
+  const key=l=>l.toLowerCase().replace(/\d+/g,'#').replace(/\s+/g,' ').trim();
+  const lines=arr.map(t=>t.split('\n').map(x=>x.trim()).filter(Boolean));
+  const cnt={};
+  for(const L of lines){const ks=new Set([...L.slice(0,2),...L.slice(-2)].map(key));ks.forEach(k=>cnt[k]=(cnt[k]||0)+1)}
+  const thr=lines.length>=4?Math.max(2,Math.ceil(lines.length*0.3)):Infinity;
+  return lines.map((L,pi)=>L.filter((l,i)=>{
+    const top=i<2,bottom=i>=L.length-2;
+    if(!top&&!bottom)return true;
+    if(pi===0&&top)return true; /* première page du chapitre : on garde son titre */
+    const k=key(l);
+    if(/^[#\s\-–—|.·]*$/.test(k)||/^(page|p\.)\s*#(\s*(sur|\/)\s*#)?$/.test(k))return false;
+    if(bottom&&l.length<6&&isRoman(l.replace(/[\s.\-–—]/g,'').toUpperCase()))return false;
+    return!(k.length<90&&cnt[k]>=thr);
+  }).join('\n'));
+}
 
 /* ---------- ouverture : PDF, EPUB ou images ---------- */
 let doc=null; /* {n, unit, kind, text(p)} */
@@ -200,8 +369,11 @@ async function openPdf(f){
 }
 async function pdfRaw(p){
   const pg=await pdf.getPage(p),tc=await pg.getTextContent();
-  let s='',lastY=null;
-  for(const it of tc.items){const y=it.transform[5];if(lastY!==null&&Math.abs(y-lastY)>2)s+='\n';s+=it.str;lastY=y}
+  const lines=[];let cur=null;
+  for(const it of tc.items){const y=it.transform[5];if(!cur||Math.abs(y-cur.y)>2){cur={y,t:''};lines.push(cur)}cur.t+=it.str}
+  const gaps=[];for(let i=1;i<lines.length;i++){const g=Math.abs(lines[i-1].y-lines[i].y);if(g>0)gaps.push(g)}
+  gaps.sort((a,b)=>a-b);const med=gaps.length?gaps[Math.floor(gaps.length/2)]:0;
+  let s='';lines.forEach((l,i)=>{if(i){const g=Math.abs(lines[i-1].y-l.y);s+=med&&g>med*1.45?'\n\n':'\n'}s+=l.t});
   return s;
 }
 async function pdfPage(p){
@@ -328,17 +500,23 @@ $('schedBtn').onclick=()=>{
 };
 
 /* ---------- lecture ---------- */
+/* découpe en phrases ; pe = pause (ms) après chaque phrase : courte entre phrases, longue entre paragraphes */
 function split(all){
-  const out=[];
-  for(let text of all.split(/\n\s*\n/)){ /* paragraphe par paragraphe : les titres restent séparés */
-    text=text.replace(/-\n(\p{Ll})/gu,'$1').replace(/\s*\n\s*/g,' ').replace(/\s{2,}/g,' ').trim();
+  const s=[],pe=[];
+  for(let text of all.split(/\n\s*\n/)){
+    text=text.replace(/(\p{L})-\n(\p{Ll})/gu,'$1$2').replace(/\s*\n\s*/g,' ').replace(/\s{2,}/g,' ').trim();
     if(!text)continue;
-    const parts=text.match(/[^.!?…»]+(?:[.!?…]+[»”"]?|»|$)\s*/g)||[];
-    for(let p of parts){p=p.trim();if(!p)continue;
-      while(p.length>300){let k=p.lastIndexOf(',',300);if(k<100)k=p.lastIndexOf(' ',300);if(k<1)k=300;out.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim()}
-      if(/\p{L}|\d/u.test(p))out.push(p)}
+    const parts=(text.match(/[^.!?…»]+(?:[.!?…]+[»"]?|»|$)\s*/g)||[]).map(x=>x.trim()).filter(x=>/\p{L}|\d/u.test(x));
+    const para=[];
+    for(let p of parts){
+      while(p.length>320){let k=p.lastIndexOf(', ',320);if(k<120)k=p.lastIndexOf(' ',320);if(k<1)k=320;para.push(p.slice(0,k+1).trim());p=p.slice(k+1).trim()}
+      if(p){const last=para[para.length-1];
+        /* phrases très courtes regroupées : intonation plus fluide */
+        if(last!=null&&(p.length<28||last.length<28)&&last.length+p.length<240)para[para.length-1]=last+' '+p;else para.push(p)}
+    }
+    para.forEach((p,i)=>{s.push(p);pe.push(i===para.length-1?(para.length===1&&p.length<70?700:550):(/[!?…]$/.test(p)?260:200))});
   }
-  return out;
+  return{s,pe};
 }
 /* ---------- traduction automatique vers le français (Android, ML Kit sur l'appareil) ---------- */
 const canTr=!!(N&&N.translate&&N.langId);
@@ -368,24 +546,25 @@ function chapterSents(ci){
   const on=trOn(),key=ci+'|'+on;
   if(sentCache[key])return sentCache[key];
   return sentCache[key]=(async()=>{
-    const c=chapters[ci];let t='';for(let p=c.page;p<=c.end;p++)t+=await getPage(p)+'\n\n';
-    if(!on)return{s:split(t)};
+    const c=chapters[ci],pages=[];for(let p=c.page;p<=c.end;p++)pages.push(await getPage(p));
+    const t=doc.unit==='p.'?cleanPages(pages).join('\n'):pages.join(doc.unit==='img'?'\n':'\n\n');
+    if(!on)return split(preNorm(t));
     const sample=t.replace(/\s+/g,' ').trim().slice(0,1500);
     const lang=sample.length>30?await langId(sample):'und';
-    if(lang==='fr'||lang==='und')return{s:split(t)};
+    if(lang==='fr'||lang==='und')return split(preNorm(t));
     const ch=chunks(t);
     const show=(i,n)=>{if(queue[qi]===ci&&sents.length===0)$('nowS').textContent=`Traduction en français… ${Math.round(i/n*100)} %`};
     const out=await translate(lang,ch.map(x=>x.t),show);
-    if(!out)return{s:split(t),err:'Traduction impossible : le module se télécharge une seule fois, il faut internet la première fois.'};
-    return{s:split(out.map((x,i)=>x+(ch[i].np?'\n\n':' ')).join('')),from:lang};
+    if(!out)return{...split(preNorm(t)),err:'Traduction impossible : le module se télécharge une seule fois, il faut internet la première fois.'};
+    return{...split(preNorm(out.map((x,i)=>x+(ch[i].np?'\n\n':' ')).join(''))),from:lang};
   })();
 }
 async function loadChapter(){
   const c=chapters[queue[qi]];
   $('nowT').textContent=c.title;$('rdT').textContent=c.title;$('nowS').textContent=trOn()?'Préparation et traduction si besoin…':'Préparation du texte…';
-  sents=[];$('reader').innerHTML='<p class="empty">Préparation du chapitre…</p>';
+  sents=[];spoken=[];pauses=[];$('reader').innerHTML='<p class="empty">Préparation du chapitre…</p>';
   const r=await chapterSents(queue[qi]);
-  sents=r.s;
+  sents=r.s;spoken=r.s.map(speakNorm);pauses=r.pe;
   if(r.err)$('sched').textContent=r.err;
   if(r.from)$('rdT').textContent=`${c.title} — traduit de l’${r.from==='en'?'anglais':r.from}`;
   if(queue[qi+1]!=null)chapterSents(queue[qi+1]); /* prépare le chapitre suivant pendant la lecture */
@@ -406,8 +585,8 @@ function speak(){
   if(!playing)return;
   if(si>=sents.length){nextChapter();return}
   const v=voices[$('voice').value];
-  if(N){gen++;N.speakList(gen,JSON.stringify(sents),si,v?v.name:'',+$('rate').value);mark();return}
-  const u=new SpeechSynthesisUtterance(sents[si]);
+  if(N){gen++;N.speakList(gen,JSON.stringify(spoken),JSON.stringify(pauses),si,v?v.name:'',+$('rate').value,steps());mark();return}
+  const u=new SpeechSynthesisUtterance(spoken[si]||sents[si]);
   if(v){u.voice=v.v;u.lang=v.lang}else u.lang='fr-FR';
   u.rate=+$('rate').value;
   const my=si;

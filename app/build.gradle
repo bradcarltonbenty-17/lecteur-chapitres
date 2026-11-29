@@ -9,10 +9,10 @@ android {
 
     defaultConfig {
         applicationId 'com.lecteur.chapitres'
-        minSdk 24
+        minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '3.0'
+        versionCode 4
+        versionName '4.0'
     }
 
     buildTypes {
@@ -32,6 +32,10 @@ android {
         noCompress += ['onnx', 'bin', 'json']
     }
 
+    packaging {
+        resources { excludes += ['META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/DEPENDENCIES', 'META-INF/*.kotlin_module'] }
+    }
+
     lint {
         checkReleaseBuilds false
         abortOnError false
@@ -42,4 +46,5 @@ dependencies {
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:translate:17.0.3'
     implementation 'com.google.mlkit:language-id:17.0.6'
+    implementation 'org.apache.commons:commons-compress:1.26.2'
 }

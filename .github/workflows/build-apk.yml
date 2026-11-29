@@ -49,6 +49,14 @@ jobs:
           ls -la app/src/main/assets/sherpa-onnx-supertonic-3-tts-int8-2026-05-11
           rm -rf so so.tar.bz2
 
+      - name: Vérifier les voix téléchargeables
+        run: |
+          for m in vits-piper-fr_FR-miro-high vits-piper-fr_FR-siwis-medium vits-piper-fr_FR-upmc-medium vits-piper-fr_FR-tom-medium vits-piper-fr_FR-tjiho-model3; do
+            code=$(curl -s -o /dev/null -w '%{http_code} %{size_download}' -L -r 0-0 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$m.tar.bz2)
+            size=$(curl -sIL https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$m.tar.bz2 | grep -i '^content-length' | tail -1)
+            echo "VOIX $m -> $code $size"
+          done
+
       - name: Construire
         run: gradle :app:assembleRelease --no-daemon
 
